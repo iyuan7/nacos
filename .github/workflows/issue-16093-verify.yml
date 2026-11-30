@@ -56,6 +56,7 @@ jobs:
         run: |
           echo 'spring.sql.init.platform=${{ matrix.database }}' > "$RUNNER_TEMP/build.properties"
           echo 'management.health.db.enabled=false' >> "$RUNNER_TEMP/build.properties"
+          echo 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$RUNNER_TEMP/build.properties"
           mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package -Dmaven.test.skip=true -Dnacos.native.config="$RUNNER_TEMP/build.properties" -Dnacos.native.deployment=merged -Dnacos.native.standalone=true -Dnacos.native.build.heap=7g -Dnacos.native.build.parallelism=2
       - name: Initialize database and start server
         run: |
@@ -76,6 +77,7 @@ jobs:
           nacos.plugin.datasource-dialect.type=${{ matrix.database }}
           spring.sql.init.platform=${{ matrix.database }}
           management.health.db.enabled=false
+          spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
           nacos.plugin.datasource.db.num=1
           nacos.plugin.datasource.db.url.0=$url
           nacos.plugin.datasource.db.user=$user
