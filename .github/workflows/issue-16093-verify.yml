@@ -74,6 +74,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/server"
           tar -xzf "$(find distribution/target -maxdepth 1 -name 'nacos-server-*.tar.gz' -print -quit)" -C "$RUNNER_TEMP/server" --strip-components=1
           home="$RUNNER_TEMP/server"
+          jar tf "$home/target/nacos-server.jar" | grep -E 'BOOT-INF/lib/(derby|HikariCP|spring-boot-jdbc)' || true
           cat >> "$home/conf/application.properties" <<EOF
           nacos.plugin.datasource-dialect.type=${{ matrix.database }}
           spring.sql.init.platform=${{ matrix.database }}
@@ -93,7 +94,7 @@ jobs:
             printf '%s\n' 'management.health.db.enabled=false' 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$home/conf/application.properties"
           fi
           cd "$home"
-          java -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dloader.path="$home/plugins,$home/plugins/health,$home/plugins/cmdb,$home/plugins/selector" -jar "$home/target/nacos-server.jar" --spring.config.additional-location="file:$home/conf/" --logging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
+          java -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dloader.path="$home/plugins,$home/plugins/health,$home/plugins/cmdb,$home/plugins/selector" -jar "$home/target/nacos-server.jar" --debug --spring.config.additional-location="file:$home/conf/" --logging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
           for i in $(seq 1 120); do
             if curl -fsS http://127.0.0.1:8848/nacos/v3/admin/core/state/readiness > "$RUNNER_TEMP/readiness.txt"; then echo READY; break; fi
