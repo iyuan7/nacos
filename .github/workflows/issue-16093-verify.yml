@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         database: [mysql, postgresql]
-        variant: [default, workaround]
+        variant: [jvm]
     services:
       mysql:
         image: mysql:8.0
@@ -51,14 +51,14 @@ jobs:
           data['reflection'].insert(0, {'condition': {'typeReached': 'com.zaxxer.hikari.HikariConfig'}, 'type': 'com.zaxxer.hikari.HikariConfig', 'allPublicMethods': True})
           p.write_text(json.dumps(data, indent=2) + '\n')
           PY
-      - name: Build native server
+      - name: Build JVM server
         run: |
           echo 'spring.sql.init.platform=${{ matrix.database }}' > "$RUNNER_TEMP/build.properties"
           if [ '${{ matrix.variant }}' = workaround ]; then
             echo 'management.health.db.enabled=false' >> "$RUNNER_TEMP/build.properties"
             echo 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$RUNNER_TEMP/build.properties"
           fi
-          mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package -Dmaven.test.skip=true -Dnacos.native.config="$RUNNER_TEMP/build.properties" -Dnacos.native.deployment=merged -Dnacos.native.standalone=true -Dnacos.native.build.heap=7g -Dnacos.native.build.parallelism=2
+          mvn -B '-Prelease-nacos,!dev' -pl distribution -am clean install -Dmaven.test.skip=true -Drat.skip=true
       - name: Initialize database and start server
         run: |
           set -euo pipefail
@@ -72,7 +72,7 @@ jobs:
             user=postgres
           fi
           mkdir -p "$RUNNER_TEMP/server"
-          tar -xzf "$(find distribution/target -maxdepth 1 -name '*native*.tar.gz' -print -quit)" -C "$RUNNER_TEMP/server" --strip-components=1
+          tar -xzf "$(find distribution/target -maxdepth 1 -name 'nacos-server-*.tar.gz' -print -quit)" -C "$RUNNER_TEMP/server" --strip-components=1
           home="$RUNNER_TEMP/server"
           cat >> "$home/conf/application.properties" <<EOF
           nacos.plugin.datasource-dialect.type=${{ matrix.database }}
@@ -93,7 +93,7 @@ jobs:
             printf '%s\n' 'management.health.db.enabled=false' 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$home/conf/application.properties"
           fi
           cd "$home"
-          target/nacos-server -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dspring.config.additional-location="file:$home/conf/" -Dlogging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
+          java -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dloader.path="$home/plugins,$home/plugins/health,$home/plugins/cmdb,$home/plugins/selector" -jar "$home/target/nacos-server.jar" --spring.config.additional-location="file:$home/conf/" --logging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
           for i in $(seq 1 120); do
             if curl -fsS http://127.0.0.1:8848/nacos/v3/admin/core/state/readiness > "$RUNNER_TEMP/readiness.txt"; then echo READY; break; fi
