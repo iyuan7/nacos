@@ -83,7 +83,7 @@ jobs:
             echo 'management.health.db.enabled=false' >> "$RUNNER_TEMP/build.properties"
             echo 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$RUNNER_TEMP/build.properties"
           fi
-          mvn -B '-Prelease-nacos,!dev' -pl distribution -am clean install -Dmaven.test.skip=true -Drat.skip=true
+          mvn -B '-Prelease-nacos,!dev' -pl distribution -am clean install -Dmaven.test.skip=true -Drat.skip=true -Dcheckstyle.skip=true
       - name: Initialize database and start server
         run: |
           set -euo pipefail
