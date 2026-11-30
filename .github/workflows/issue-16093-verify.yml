@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         database: [mysql, postgresql]
-        variant: [baseline, fixed]
+        variant: [default, workaround]
     services:
       mysql:
         image: mysql:8.0
@@ -42,7 +42,6 @@ jobs:
           distribution: graalvm-community
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Select candidate metadata
-        if: matrix.variant == 'fixed'
         run: |
           python3 - <<'PY'
           import json
@@ -55,8 +54,10 @@ jobs:
       - name: Build native server
         run: |
           echo 'spring.sql.init.platform=${{ matrix.database }}' > "$RUNNER_TEMP/build.properties"
-          echo 'management.health.db.enabled=false' >> "$RUNNER_TEMP/build.properties"
-          echo 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$RUNNER_TEMP/build.properties"
+          if [ '${{ matrix.variant }}' = workaround ]; then
+            echo 'management.health.db.enabled=false' >> "$RUNNER_TEMP/build.properties"
+            echo 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$RUNNER_TEMP/build.properties"
+          fi
           mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package -Dmaven.test.skip=true -Dnacos.native.config="$RUNNER_TEMP/build.properties" -Dnacos.native.deployment=merged -Dnacos.native.standalone=true -Dnacos.native.build.heap=7g -Dnacos.native.build.parallelism=2
       - name: Initialize database and start server
         run: |
@@ -76,8 +77,6 @@ jobs:
           cat >> "$home/conf/application.properties" <<EOF
           nacos.plugin.datasource-dialect.type=${{ matrix.database }}
           spring.sql.init.platform=${{ matrix.database }}
-          management.health.db.enabled=false
-          spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
           nacos.plugin.datasource.db.num=1
           nacos.plugin.datasource.db.url.0=$url
           nacos.plugin.datasource.db.user=$user
@@ -86,7 +85,13 @@ jobs:
           nacos.core.auth.server.identity.key=native-test-key
           nacos.core.auth.server.identity.value=native-test-value
           nacos.plugin.auth.nacos.token.secret.key=MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=
+          nacos.core.auth.enabled=false
+          nacos.core.auth.admin.enabled=false
+          nacos.core.auth.console.enabled=false
           EOF
+          if [ '${{ matrix.variant }}' = workaround ]; then
+            printf '%s\n' 'management.health.db.enabled=false' 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$home/conf/application.properties"
+          fi
           cd "$home"
           target/nacos-server -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dspring.config.additional-location="file:$home/conf/" -Dlogging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
@@ -96,11 +101,19 @@ jobs:
             sleep 2
           done
           cat "$RUNNER_TEMP/server.log"
-          if [ '${{ matrix.variant }}' = baseline ]; then
-            grep -E 'MissingReflectionRegistrationError|Cannot reflectively invoke method.*setConnectionTimeout' "$RUNNER_TEMP/server.log"
+          if [ '${{ matrix.variant }}' = default ]; then
+            if [ -s "$RUNNER_TEMP/readiness.txt" ]; then echo 'Default startup succeeded'; else grep -E 'Failed to determine a suitable driver class' "$RUNNER_TEMP/server.log"; fi
           else
             test -s "$RUNNER_TEMP/readiness.txt"
             kill -0 "$pid"
+            curl -fsS -X POST 'http://127.0.0.1:8848/nacos/v3/admin/cs/config' --data-urlencode 'dataId=issue16093' --data-urlencode 'groupName=DEFAULT_GROUP' --data-urlencode 'content=native-16093-ok' > "$RUNNER_TEMP/publish.json"
+            python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x.get("code")==0 and x.get("data") is True, x' "$RUNNER_TEMP/publish.json"
+            for i in $(seq 1 30); do
+              curl -fsS -G 'http://127.0.0.1:8848/nacos/v3/client/cs/config' --data-urlencode 'dataId=issue16093' --data-urlencode 'groupName=DEFAULT_GROUP' > "$RUNNER_TEMP/readback.txt" || true
+              if python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x.get("code")==0 and (x.get("data") or {}).get("content")=="native-16093-ok"' "$RUNNER_TEMP/readback.txt"; then break; fi
+              sleep 1
+            done
+            python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x.get("code")==0 and (x.get("data") or {}).get("content")=="native-16093-ok", x' "$RUNNER_TEMP/readback.txt"
           fi
       - name: Upload server logs
         if: always()
@@ -110,5 +123,7 @@ jobs:
           path: |
             ${{ runner.temp }}/server.log
             ${{ runner.temp }}/readiness.txt
+            ${{ runner.temp }}/publish.json
+            ${{ runner.temp }}/readback.txt
             ${{ runner.temp }}/server/logs/
           if-no-files-found: ignore
