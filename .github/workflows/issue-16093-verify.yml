@@ -85,7 +85,7 @@ jobs:
           nacos.plugin.datasource.db.pool.config.connection-timeout=30000
           nacos.core.auth.server.identity.key=native-test-key
           nacos.core.auth.server.identity.value=native-test-value
-          nacos.core.auth.plugin.nacos.token.secret.key=MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=
+          nacos.plugin.auth.nacos.token.secret.key=MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=
           EOF
           cd "$home"
           target/nacos-server -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dspring.config.additional-location="file:$home/conf/" -Dlogging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
