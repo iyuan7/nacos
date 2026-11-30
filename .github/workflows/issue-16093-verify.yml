@@ -1,0 +1,106 @@
+name: Issue 16093 native verification
+on:
+  push:
+    branches: [native-ci/issue-16093-verify-20261130]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [mysql, postgresql]
+        variant: [baseline, fixed]
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: testpassword
+          MYSQL_DATABASE: nacos
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -ptestpassword"
+          --health-interval=10s --health-timeout=5s --health-retries=15
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: nacos
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U postgres" --health-interval=10s
+          --health-timeout=5s --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          version: '25.2'
+          java-version: '25'
+          distribution: graalvm-community
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Select candidate metadata
+        if: matrix.variant == 'fixed'
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('bootstrap/src/main/resources/META-INF/native-image/com.zaxxer/HikariCP/3.4.2/reachability-metadata.json')
+          data = json.loads(p.read_text())
+          data['reflection'].insert(0, {'condition': {'typeReached': 'com.zaxxer.hikari.HikariConfig'}, 'type': 'com.zaxxer.hikari.HikariConfig', 'allPublicMethods': True})
+          p.write_text(json.dumps(data, indent=2) + '\n')
+          PY
+      - name: Build native server
+        run: |
+          echo 'spring.sql.init.platform=${{ matrix.database }}' > "$RUNNER_TEMP/build.properties"
+          mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package -Dmaven.test.skip=true -Dnacos.native.config="$RUNNER_TEMP/build.properties" -Dnacos.native.deployment=merged -Dnacos.native.standalone=true -Dnacos.native.build.heap=7g -Dnacos.native.build.parallelism=2
+      - name: Initialize database and start server
+        run: |
+          set -euo pipefail
+          if [ '${{ matrix.database }}' = mysql ]; then
+            docker exec -i ${{ job.services.mysql.id }} mysql -uroot -ptestpassword nacos < plugin-default-impl/nacos-default-datasource-plugin/nacos-datasource-plugin-mysql/src/main/resources/META-INF/mysql-schema.sql
+            url='jdbc:mysql://127.0.0.1:3306/nacos?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC'
+            user=root
+          else
+            docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U postgres -d nacos < plugin-default-impl/nacos-default-datasource-plugin/nacos-datasource-plugin-postgresql/src/main/resources/META-INF/pg-schema.sql
+            url='jdbc:postgresql://127.0.0.1:5432/nacos'
+            user=postgres
+          fi
+          mkdir -p "$RUNNER_TEMP/server"
+          tar -xzf "$(find distribution/target -maxdepth 1 -name '*native*.tar.gz' -print -quit)" -C "$RUNNER_TEMP/server" --strip-components=1
+          home="$RUNNER_TEMP/server"
+          cat >> "$home/conf/application.properties" <<EOF
+          nacos.plugin.datasource-dialect.type=${{ matrix.database }}
+          nacos.plugin.datasource.db.num=1
+          nacos.plugin.datasource.db.url.0=$url
+          nacos.plugin.datasource.db.user=$user
+          nacos.plugin.datasource.db.password=testpassword
+          nacos.plugin.datasource.db.pool.config.connection-timeout=30000
+          EOF
+          cd "$home"
+          target/nacos-server -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dspring.config.additional-location="file:$home/conf/" -Dlogging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:8848/nacos/v3/admin/core/state/readiness > "$RUNNER_TEMP/readiness.txt"; then echo READY; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/server.log"
+          if [ '${{ matrix.variant }}' = baseline ]; then
+            grep -E 'MissingReflectionRegistrationError|Cannot reflectively invoke method.*setConnectionTimeout' "$RUNNER_TEMP/server.log"
+          else
+            test -s "$RUNNER_TEMP/readiness.txt"
+            kill -0 "$pid"
+          fi
+      - name: Upload server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.database }}-${{ matrix.variant }}
+          path: |
+            ${{ runner.temp }}/server.log
+            ${{ runner.temp }}/readiness.txt
+            ${{ runner.temp }}/server/logs/
+          if-no-files-found: ignore
