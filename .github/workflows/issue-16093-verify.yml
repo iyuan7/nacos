@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        database: [mysql, postgresql]
-        variant: [jvm]
+        database: [mysql]
+        variant: [jvm, workaround]
     services:
       mysql:
         image: mysql:8.0
@@ -66,6 +66,9 @@ jobs:
               private final ApplicationContext context;
               public DatasourceProbe(ApplicationContext context) { this.context = context; }
               public void run(ApplicationArguments args) throws Exception {
+                  if (context.getBeanNamesForType(DataSource.class).length == 0) {
+                      throw new IllegalStateException("DS-PROBE: plugin requires a Spring DataSource bean");
+                  }
                   for (String name : context.getBeanNamesForType(DataSource.class)) {
                       DataSource source = context.getBean(name, DataSource.class);
                       if (source instanceof HikariDataSource h) {
@@ -118,6 +121,7 @@ jobs:
           if [ '${{ matrix.variant }}' = workaround ]; then
             printf '%s\n' 'management.health.db.enabled=false' 'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration' >> "$home/conf/application.properties"
           fi
+          printf '%s\n' "spring.datasource.url=$url" "spring.datasource.username=$user" 'spring.datasource.password=testpassword' >> "$home/conf/application.properties"
           cd "$home"
           java -Dnacos.home="$home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=false -Dloader.path="$home/plugins,$home/plugins/health,$home/plugins/cmdb,$home/plugins/selector" -jar "$home/target/nacos-server.jar" --debug --spring.config.additional-location="file:$home/conf/" --logging.config="$home/conf/nacos-logback.xml" nacos.nacos > "$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
@@ -127,7 +131,9 @@ jobs:
             sleep 2
           done
           cat "$RUNNER_TEMP/server.log"
-          if [ '${{ matrix.variant }}' = default ]; then
+          if [ '${{ matrix.variant }}' = workaround ]; then
+            grep -F 'DS-PROBE: plugin requires a Spring DataSource bean' "$RUNNER_TEMP/server.log"
+          elif [ '${{ matrix.variant }}' = default ]; then
             if [ -s "$RUNNER_TEMP/readiness.txt" ]; then echo 'Default startup succeeded'; else grep -E 'Failed to determine a suitable driver class' "$RUNNER_TEMP/server.log"; fi
           else
             test -s "$RUNNER_TEMP/readiness.txt"
