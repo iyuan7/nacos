@@ -1,0 +1,79 @@
+name: Issue 16093 experimental Derby restart
+on:
+  push:
+    branches: [native-ci/issue-16093-verify-20261130]
+    paths: ['.github/workflows/issue-16093-derby.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  derby:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          version: '25.4'
+          java-version: '25'
+          distribution: graalvm-community
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build Derby plugin
+        run: |
+          mvn -B -ntp -pl plugin-default-impl/nacos-default-datasource-plugin/nacos-datasource-plugin-derby -am install -Dmaven.test.skip=true -Drat.skip=true
+          mkdir -p "$RUNNER_TEMP/derby-plugins"
+          cp plugin-default-impl/nacos-default-datasource-plugin/nacos-datasource-plugin-derby/target/nacos-datasource-plugin-derby-3.3.1.jar "$RUNNER_TEMP/derby-plugins/"
+          for artifact in derby derbyshared derbytools; do cp "$HOME/.m2/repository/org/apache/derby/$artifact/10.16.1.1/$artifact-10.16.1.1.jar" "$RUNNER_TEMP/derby-plugins/"; done
+          echo 'spring.sql.init.platform=derby' > "$RUNNER_TEMP/derby.properties"
+      - name: Build experimental native server
+        run: |
+          mvn -B -ntp '-Pnative,release-native,!dev' -pl distribution -am package -Dmaven.test.skip=true -Drat.skip=true -Dnacos.native.config="$RUNNER_TEMP/derby.properties" -Dnacos.native.plugins="$RUNNER_TEMP/derby-plugins" -Dnacos.native.deployment=merged -Dnacos.native.standalone=true -Dnacos.native.embedded-storage=true -Dnacos.native.derby.experimental=true -Dnacos.native.build.heap=7g -Dnacos.native.build.parallelism=2
+      - name: Check persisted configuration after restart
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/server"
+          tar -xzf "$(find distribution/target -maxdepth 1 -name '*native*.tar.gz' -print -quit)" -C "$RUNNER_TEMP/server" --strip-components=1
+          server_home="$RUNNER_TEMP/server"
+          cat >> "$server_home/conf/application.properties" <<'EOF'
+          spring.sql.init.platform=derby
+          nacos.core.auth.server.identity.key=native-test-key
+          nacos.core.auth.server.identity.value=native-test-value
+          nacos.plugin.auth.nacos.token.secret.key=MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=
+          nacos.core.auth.enabled=false
+          nacos.core.auth.admin.enabled=false
+          nacos.core.auth.console.enabled=false
+          EOF
+          start_server() {
+            "$server_home/target/nacos-server" -Dnacos.home="$server_home" -Dnacos.standalone=true -Dnacos.deployment.type=merged -DembeddedStorage=true -Dspring.config.additional-location="file:$server_home/conf/" -Dlogging.config="$server_home/conf/nacos-logback.xml" nacos.nacos >> "$RUNNER_TEMP/server.log" 2>&1 &
+            pid=$!
+            for i in $(seq 1 120); do
+              if curl -fsS http://127.0.0.1:8848/nacos/v3/admin/core/state/readiness > /dev/null; then return 0; fi
+              if ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+              sleep 2
+            done
+            return 1
+          }
+          start_server
+          curl -fsS -X POST 'http://127.0.0.1:8848/nacos/v3/admin/cs/config' --data-urlencode 'dataId=issue16093-derby' --data-urlencode 'groupName=DEFAULT_GROUP' --data-urlencode 'content=derby-persisted' > "$RUNNER_TEMP/publish.json"
+          python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x.get("code")==0 and x.get("data") is True, x' "$RUNNER_TEMP/publish.json"
+          kill -TERM "$pid"
+          wait "$pid" || true
+          start_server
+          for i in $(seq 1 30); do
+            curl -fsS -G 'http://127.0.0.1:8848/nacos/v3/client/cs/config' --data-urlencode 'dataId=issue16093-derby' --data-urlencode 'groupName=DEFAULT_GROUP' > "$RUNNER_TEMP/readback.json" || true
+            if python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x.get("code")==0 and (x.get("data") or {}).get("content")=="derby-persisted"' "$RUNNER_TEMP/readback.json"; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/readback.json"
+          exit 1
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-derby-logs
+          path: |
+            ${{ runner.temp }}/server.log
+            ${{ runner.temp }}/server/logs/
+            ${{ runner.temp }}/publish.json
+            ${{ runner.temp }}/readback.json
+          if-no-files-found: ignore
