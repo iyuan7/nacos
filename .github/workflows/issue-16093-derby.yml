@@ -23,7 +23,10 @@ jobs:
           mvn -B -ntp -pl plugin-default-impl/nacos-default-datasource-plugin/nacos-datasource-plugin-derby -am install -Dmaven.test.skip=true -Drat.skip=true
           mkdir -p "$RUNNER_TEMP/derby-plugins"
           cp plugin-default-impl/nacos-default-datasource-plugin/nacos-datasource-plugin-derby/target/nacos-datasource-plugin-derby-3.3.1.jar "$RUNNER_TEMP/derby-plugins/"
-          for artifact in derby derbyshared derbytools; do cp "$HOME/.m2/repository/org/apache/derby/$artifact/10.16.1.1/$artifact-10.16.1.1.jar" "$RUNNER_TEMP/derby-plugins/"; done
+          for artifact in derby derbyshared derbytools; do
+            mvn -B -ntp dependency:get -Dartifact="org.apache.derby:$artifact:10.16.1.1"
+            cp "$HOME/.m2/repository/org/apache/derby/$artifact/10.16.1.1/$artifact-10.16.1.1.jar" "$RUNNER_TEMP/derby-plugins/"
+          done
           echo 'spring.sql.init.platform=derby' > "$RUNNER_TEMP/derby.properties"
       - name: Build experimental native server
         run: |
