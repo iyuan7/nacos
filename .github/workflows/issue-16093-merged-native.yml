@@ -1,7 +1,7 @@
 name: Issue 16093 merged native verification
 on:
   push:
-    branches: [ci/issue-16093-h2-20261203]
+    branches: [ci/issue-16093-postgres-20261203]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        database: [mysql, postgresql, h2]
+        database: [postgresql]
     services:
       mysql:
         image: mysql:8.0
@@ -40,6 +40,12 @@ jobs:
           java-version: '25'
           distribution: graalvm-community
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Configure Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.m2"
+          cat > "$HOME/.m2/settings.xml" <<'EOF'
+          <settings><mirrors><mirror><id>google-central</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>
+          EOF
       - name: Build native server
         run: |
           echo 'spring.sql.init.platform=${{ matrix.database }}' > "$RUNNER_TEMP/build.properties"
