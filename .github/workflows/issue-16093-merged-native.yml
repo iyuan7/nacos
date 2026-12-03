@@ -1,7 +1,7 @@
 name: Issue 16093 merged native verification
 on:
   push:
-    branches: [ci/issue-16093-postgres-20261203]
+    branches: [ci/issue-16093-h2-retry-20261203]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        database: [postgresql]
+        database: [h2]
     services:
       mysql:
         image: mysql:8.0
@@ -49,7 +49,7 @@ jobs:
       - name: Build native server
         run: |
           echo 'spring.sql.init.platform=${{ matrix.database }}' > "$RUNNER_TEMP/build.properties"
-          mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package -Dmaven.test.skip=true -Dnacos.native.config="$RUNNER_TEMP/build.properties" -Dnacos.native.deployment=merged -Dnacos.native.standalone=true -Dnacos.native.build.heap=7g -Dnacos.native.build.parallelism=2
+          mvn -B '-Pnative,release-native,!dev' -pl distribution -am clean package -Dmaven.test.skip=true -Dnacos.native.config="$RUNNER_TEMP/build.properties" -Dnacos.native.deployment=merged -Dnacos.native.standalone=true -Dnacos.native.embedded-storage=true -Dnacos.native.build.heap=7g -Dnacos.native.build.parallelism=2
       - name: Initialize database and start server
         run: |
           set -euo pipefail
